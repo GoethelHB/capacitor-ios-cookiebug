@@ -1,0 +1,12 @@
+node_modules/
+*.swiftpm/
+.DS_Store
+.vscode/
+.idea/
+*.xcworkspace/
+Pods/
+.env
+.env.local
+*.log
+dist/
+build/

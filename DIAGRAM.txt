@@ -1,0 +1,200 @@
+# Cookie Parsing Bug - ASCII Diagram
+
+## The Problem Visualized
+
+```
+HTTP Response from Server:
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+HTTP/1.1 200 OK
+Content-Type: application/json
+Set-Cookie: sessionId=abc123def456; Path=/; Expires=Wed, 16 Dec 2026 17:00:00 GMT; HttpOnly; Secure
+                                              ↑ COMMA HERE IN DATE FORMAT
+                                              Wed, 16 Dec 2026 17:00:00 GMT
+
+
+══════════════════════════════════════════════════════════════════════════════════════════════════════
+
+🔴 BUGGY PARSING (What Happens Now)
+══════════════════════════════════════════════════════════════════════════════════════════════════════
+
+Code: 
+    for cookie in cookies.components(separatedBy: ",") {
+                                              ↓
+                                    Split by COMMA
+
+String: "sessionId=abc123def456; Path=/; Expires=Wed, 16 Dec 2026 17:00:00 GMT; HttpOnly; Secure"
+                                                     ↑                     ↑
+                                                   SPLIT  ←SHOULD NOT SPLIT→  SPLIT
+
+
+Result of Split:
+┌─────────────────────────────────────────────────────────────────────────────────────┐
+│ [0] = "sessionId=abc123def456; Path=/; Expires=Wed"                               │
+└─────────────────────────────────────────────────────────────────────────────────────┘
+
+┌─────────────────────────────────────────────────────────────────────────────────────┐
+│ [1] = " 16 Dec 2026 17:00:00 GMT; HttpOnly; Secure"                              │
+└─────────────────────────────────────────────────────────────────────────────────────┘
+
+
+Parsing Part [0]:
+├─ Cookie Name: "sessionId" ✓
+├─ Cookie Value: "abc123def456" ✓
+├─ Path: "/" ✓
+└─ Expires: "Wed" ❌ INCOMPLETE! (Should be: "Wed, 16 Dec 2026 17:00:00 GMT")
+
+Parsing Part [1]:
+└─ Garbage/Error - Not recognized as a valid cookie ❌
+
+
+Final Result:
+┌───────────────────────────────────────────────────────────────────────────┐
+│ Cookie Stored:                                                            │
+│  - Name: sessionId                                                        │
+│  - Value: abc123def456                                                    │
+│  - Path: /                                                                │
+│  - Expires: (MISSING - becomes SESSION COOKIE!)               ❌ BUG      │
+│  - HttpOnly: (LOST)                                            ❌ BUG      │
+│  - Secure: (LOST)                                              ❌ BUG      │
+│                                                                             │
+│ ⚠️  COOKIE BECOMES SESSION-ONLY!                                           │
+│ ⚠️  User logs out when app restarts!                                       │
+└───────────────────────────────────────────────────────────────────────────┘
+
+
+══════════════════════════════════════════════════════════════════════════════════════════════════════
+
+✅ CORRECT PARSING (What Should Happen)
+══════════════════════════════════════════════════════════════════════════════════════════════════════
+
+Code:
+    // Parse as SINGLE cookie
+    // Attributes separated by SEMICOLONS, not commas
+    let attributes = headerValue.split(separator: ";")
+
+
+String: "sessionId=abc123def456; Path=/; Expires=Wed, 16 Dec 2026 17:00:00 GMT; HttpOnly; Secure"
+         └─ Cookie Definition ─┘└─────────────────── Attributes ───────────────────┘
+                                   (separated by SEMICOLONS only)
+
+
+Result of Parse:
+┌─────────────────────────────────────────────────────────────────────────────────────┐
+│ [0] = "sessionId=abc123def456"                                                    │
+│ [1] = "Path=/"                                                                    │
+│ [2] = "Expires=Wed, 16 Dec 2026 17:00:00 GMT"  ← Date with comma stays intact    │
+│ [3] = "HttpOnly"                                                                 │
+│ [4] = "Secure"                                                                   │
+└─────────────────────────────────────────────────────────────────────────────────────┘
+
+
+Parsing Result:
+├─ Cookie Name: "sessionId" ✓
+├─ Cookie Value: "abc123def456" ✓
+├─ Path: "/" ✓
+├─ Expires: "Wed, 16 Dec 2026 17:00:00 GMT" ✓ COMPLETE!
+├─ HttpOnly: true ✓
+└─ Secure: true ✓
+
+
+Final Result:
+┌───────────────────────────────────────────────────────────────────────────┐
+│ Cookie Stored:                                                            │
+│  - Name: sessionId                                                        │
+│  - Value: abc123def456                                                    │
+│  - Path: /                                                                │
+│  - Expires: Wed, 16 Dec 2026 17:00:00 GMT                   ✓ CORRECT    │
+│  - HttpOnly: true                                            ✓ CORRECT    │
+│  - Secure: true                                              ✓ CORRECT    │
+│                                                                             │
+│ ✅ PERSISTENT COOKIE!                                                     │
+│ ✅ User stays logged in across app restarts!                              │
+└───────────────────────────────────────────────────────────────────────────┘
+
+
+══════════════════════════════════════════════════════════════════════════════════════════════════════
+
+📊 BEFORE vs AFTER
+══════════════════════════════════════════════════════════════════════════════════════════════════════
+
+                      BUGGY                          CORRECT
+            ┌──────────────────────┐    ┌──────────────────────┐
+Input       │ Set-Cookie Header    │    │ Set-Cookie Header    │
+            │ with Expires date    │    │ with Expires date    │
+            └──────────────────────┘    └──────────────────────┘
+                      │                           │
+                      ▼                           ▼
+Parsing     ┌──────────────────────┐    ┌──────────────────────┐
+            │ Split by COMMA ❌    │    │ Parse SEMICOLON ✓    │
+            │ (Wrong separator)    │    │ (Correct separator)  │
+            └──────────────────────┘    └──────────────────────┘
+                      │                           │
+                      ▼                           ▼
+Result      ┌──────────────────────┐    ┌──────────────────────┐
+            │ Multiple fragments   │    │ Single cookie        │
+            │ Attributes lost      │    │ All attributes      │
+            │ Corrupted date       │    │ Date preserved      │
+            └──────────────────────┘    └──────────────────────┘
+                      │                           │
+                      ▼                           ▼
+Cookies     ┌──────────────────────┐    ┌──────────────────────┐
+            │ SESSION ONLY         │    │ PERSISTENT           │
+            │ Lost on restart ❌   │    │ Survives restart ✓   │
+            └──────────────────────┘    └──────────────────────┘
+
+
+══════════════════════════════════════════════════════════════════════════════════════════════════════
+
+🎯 ROOT CAUSE
+══════════════════════════════════════════════════════════════════════════════════════════════════════
+
+HTTP RFC Standards:
+─────────────────
+
+Set-Cookie Header Structure:
+    Set-Cookie: <name>=<value>; <attribute1>=<value1>; <attribute2>=<value2>; ...
+                              ▲                      ▲
+                              Semicolon separates attributes (NOT comma)
+
+Date Format (RFC 1123):
+    Expires=Wed, 16 Dec 2026 17:00:00 GMT
+            └─ Comma is PART of the date, not a cookie separator!
+
+❌ The bug: Code uses COMMA as separator
+✅ Should be: SEMICOLON as separator
+
+
+══════════════════════════════════════════════════════════════════════════════════════════════════════
+
+🔧 THE FIX
+══════════════════════════════════════════════════════════════════════════════════════════════════════
+
+BEFORE (Buggy):
+    for cookie in cookies.components(separatedBy: ",") {
+        // Process as separate cookies
+    }
+
+AFTER (Correct):
+    // Treat as single cookie, parse attributes by semicolon
+    let attributes = setCookieValue.split(separator: ";")
+    for attribute in attributes {
+        // Parse name=value or flag attributes
+    }
+
+
+══════════════════════════════════════════════════════════════════════════════════════════════════════
+```
+
+## Summary
+
+| Aspect | Buggy | Correct |
+|--------|-------|---------|
+| **Separator** | Comma `,` | Semicolon `;` |
+| **Result** | Multiple fragments | One cookie |
+| **Attributes** | Lost | Preserved |
+| **Date** | Corrupted | Intact |
+| **Lifetime** | Session | Persistent |
+| **Impact** | Logout on restart | Session persists |
+
+The fix is simple: **Use semicolon (`;`) not comma (`,`) to separate cookie attributes!**
